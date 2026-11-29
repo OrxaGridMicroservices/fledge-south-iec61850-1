@@ -280,36 +280,6 @@ IEC61850ClientConfig::importProtocolConfig (const std::string& protocolConfig)
                             "Add entry %s to dataset %s", objref.c_str (),
                             datasetRef.c_str ());
                         dataset->entries.push_back (objref);
-
-                        std::string extractedObjRef = objref;
-                        size_t secondDotPos = extractedObjRef.find (
-                            '.', extractedObjRef.find ('.') + 1);
-                        size_t bracketPos = extractedObjRef.find ('[');
-
-                        /* A DO-level entry (e.g. "LD/LN.DO", no DA suffix
-                         * and no "[FC]" suffix) has neither a second dot nor
-                         * a bracket. erase() with an npos position throws
-                         * std::out_of_range, which previously escaped
-                         * uncaught and aborted plugin load entirely. Such an
-                         * entry is already at DO level, so there's simply
-                         * nothing to truncate. */
-                        if (secondDotPos != std::string::npos)
-                        {
-                            extractedObjRef.erase (secondDotPos);
-                        }
-                        else if (bracketPos != std::string::npos)
-                        {
-                            extractedObjRef.erase (bracketPos);
-                        }
-
-                        const std::shared_ptr<DataExchangeDefinition> def
-                            = getExchangeDefinitionByObjRef (extractedObjRef);
-
-                        if (def){
-                            m_polledDatapoints.erase (extractedObjRef);
-                            Iec61850Utility::log_debug (
-                            "%s won't be polled", extractedObjRef.c_str());
-                        }
                     }
                 }
             }
@@ -415,7 +385,63 @@ IEC61850ClientConfig::importProtocolConfig (const std::string& protocolConfig)
         }
     }
 
+    /* Members of a subscribed dataset come by report, so they leave the
+     * poll list; every other configured point keeps being polled. (The old
+     * step truncated each entry to its DO reference and erased that key,
+     * but the poll list is keyed by the full DA reference, so it never
+     * removed anything and RCB mode polled every point as well.) */
+    for (const auto& sub : m_reportSubscriptions)
+    {
+        size_t n = setDatasetMembersPolled (sub.second->datasetRef, false);
+        Iec61850Utility::log_info ("%zu points of %s come by report (%s), not polled",
+                                   n, sub.second->datasetRef.c_str (),
+                                   sub.second->rcbRef.c_str ());
+    }
+    Iec61850Utility::log_info ("%zu points polled (not in any subscribed dataset)",
+                               m_polledDatapoints.size ());
+
     m_protocolConfigComplete = true;
+}
+
+/* Control CDCs (same range as isCommandCdcType in iec61850_client.cpp). */
+static bool
+isCommandType (CDCTYPE type)
+{
+    return type >= SPC && type < SPG;
+}
+
+size_t
+IEC61850ClientConfig::setDatasetMembersPolled (const std::string& datasetRef,
+                                               bool polled)
+{
+    auto ds = m_datasets.find (datasetRef);
+    if (ds == m_datasets.end ())
+        return 0;
+
+    size_t changed = 0;
+    for (const std::string& entry : ds->second->entries)
+    {
+        /* An entry is a DA ("LD/LN.DO.DA") or a whole DO ("LD/LN.DO"),
+         * possibly with an "[FC]" suffix. It covers the configured point
+         * with that exact reference and every point below it. */
+        std::string ref = entry.substr (0, entry.find ('['));
+        const std::string prefix = ref + ".";
+        for (const auto& item : m_exchangeDefinitions)
+        {
+            const auto& def = item.second;
+            if (def->objRef != ref
+                && def->objRef.compare (0, prefix.size (), prefix) != 0)
+                continue;
+            if (polled)
+            {
+                if (!isCommandType (def->cdcType))
+                    changed += m_polledDatapoints.insert ({ def->objRef, def }).second ? 1 : 0;
+            }
+            else
+                changed += m_polledDatapoints.erase (def->objRef);
+        }
+    }
+    return changed;
 }
 
 void
@@ -812,7 +838,14 @@ IEC61850ClientConfig::importExchangeConfig (const std::string& exchangeConfig)
             m_exchangeDefinitions.insert ({ label, def });
             m_exchangeDefinitionsPivotId.insert ({ pivot_id, def });
             m_exchangeDefinitionsObjRef.insert ({ objRef, def });
-            m_polledDatapoints.insert ({ objRef, def });
+            /* A control point (SPC/DPC/APC/INC/BSC) is configured at DO
+             * level for Select/Operate; its status comes from its own
+             * status point (e.g. "...SPCSO1.stVal"), usually by report.
+             * Polling it read that status a second time every interval
+             * and the value was never used (dockerfactory FDR1_BCU
+             * GGIO3.SPCSO120: polled and reported via dataset D3). */
+            if (!isCommandType (def->cdcType))
+                m_polledDatapoints.insert ({ objRef, def });
 
             /* Report processing (handleValue) truncates the incoming
              * reference to the DO level (e.g. "IED/LN.DO") before looking

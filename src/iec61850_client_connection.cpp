@@ -6,6 +6,7 @@
 #include <libiec61850/iec61850_client.h>
 #include <libiec61850/mms_value.h>
 #include <map>
+#include <set>
 #include <string>
 #include <utils.h>
 #include <vector>
@@ -451,6 +452,12 @@ configureRcb (const std::shared_ptr<ReportSubscription>& rs,
 void
 IEC61850ClientConnection::m_configRcb ()
 {
+    /* Per dataset: RCBs that could not be enabled, and whether at least one
+     * RCB on it was. Decided after every RCB was tried, so two RCBs on one
+     * dataset (e.g. a BR and an RP) give the same result in any order. */
+    std::map<std::string, std::vector<std::string> > failedRcbs;
+    std::set<std::string> reportedDatasets;
+
     for (const auto& pair : m_config->getReportSubscriptions ())
     {
         IedClientError error;
@@ -472,6 +479,7 @@ IEC61850ClientConnection::m_configRcb ()
         {
             Iec61850Utility::log_error (
                 "Reading data set directory failed! %s", rs->datasetRef.c_str());
+            failedRcbs[rs->datasetRef].push_back (rs->rcbRef);
             continue;
         }
 
@@ -481,6 +489,7 @@ IEC61850ClientConnection::m_configRcb ()
         if (clientDataSet == nullptr)
         {
             Iec61850Utility::log_error ("Failed to read dataset\n");
+            failedRcbs[rs->datasetRef].push_back (rs->rcbRef);
             continue;
         }
 
@@ -490,6 +499,7 @@ IEC61850ClientConnection::m_configRcb ()
         if (error != IED_ERROR_OK)
         {
             m_client->logIedClientError(error,"GetRCBValues " + rs->rcbRef);
+            failedRcbs[rs->datasetRef].push_back (rs->rcbRef);
             continue;
         }
 
@@ -535,10 +545,41 @@ IEC61850ClientConnection::m_configRcb ()
             // name the RCB, and carry on with the others - a single refused
             // RCB used to `return` here and leave every RCB disabled
             m_client->logIedClientError (error, "Set RCB Values " + rs->rcbRef);
+            failedRcbs[rs->datasetRef].push_back (rs->rcbRef);
             continue;
         }
         Iec61850Utility::log_info ("RCB %s enabled", rs->rcbRef.c_str ());
+        reportedDatasets.insert (rs->datasetRef);
     }
+
+    for (const std::string& ds : reportedDatasets)
+    {
+        /* Report-only again if an earlier connection had to poll them. */
+        size_t back = m_config->setDatasetMembersPolled (ds, false);
+        if (back)
+            Iec61850Utility::log_info ("%zu points of %s back to report only",
+                                       back, ds.c_str ());
+    }
+    for (const auto& failed : failedRcbs)
+    {
+        if (reportedDatasets.count (failed.first))
+            continue;   // another RCB on this dataset delivers its points
+        for (const std::string& rcbRef : failed.second)
+            m_pollInsteadOfReport (rcbRef, failed.first);
+    }
+}
+
+void
+IEC61850ClientConnection::m_pollInsteadOfReport (
+    const std::string& rcbRef, const std::string& datasetRef)
+{
+    /* The RCB is missing on the IED, refused, or its dataset can't be read
+     * (an ICD can list RCBs the device doesn't have - dockerfactory R112's
+     * METER_B01/PROT_B01). Its points would otherwise get no value at all;
+     * poll them until a later connection enables the RCB. */
+    size_t n = m_config->setDatasetMembersPolled (datasetRef, true);
+    Iec61850Utility::log_warn ("RCB %s not enabled - polling %zu points of %s instead",
+                               rcbRef.c_str (), n, datasetRef.c_str ());
 }
 
 void

@@ -140,6 +140,8 @@ class IEC61850ClientConnection
     void m_initialiseControlObjects ();
     void m_configDatasets ();
     void m_configRcb ();
+    /* This RCB can't deliver: poll its dataset's points instead. */
+    void m_pollInsteadOfReport (const std::string& rcbRef, const std::string& datasetRef);
     void m_setVarSpecs ();
     void m_setOsiConnectionParameters ();
 

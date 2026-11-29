@@ -225,6 +225,12 @@ class IEC61850ClientConfig
     std::vector<std::shared_ptr<DataExchangeDefinition> >
     getExchangeDefinitionsUnder (const std::string& doRef);
 
+    /* Polling covers only points no working report covers. Members of a
+     * subscribed dataset leave the poll list at config import; when that
+     * dataset's RCB can't be enabled on the IED they go back on it (and
+     * leave it again once the RCB works). Returns how many points changed. */
+    size_t setDatasetMembersPolled (const std::string& datasetRef, bool polled);
+
     const std::unordered_map<std::string,
                              std::shared_ptr<ReportSubscription> >&
     getReportSubscriptions () const

@@ -701,6 +701,7 @@ IEC61850Client::handleAllValues ()
     for (const auto& pair : m_config->polledDatapoints ())
     {
         const std::shared_ptr<DataExchangeDefinition> def = pair.second;
+        Iec61850Utility::log_debug ("Poll %s", def->objRef.c_str ());
 
         CDCTYPE typeId = def->cdcType;
 
