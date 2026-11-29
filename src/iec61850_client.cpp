@@ -793,6 +793,34 @@ IEC61850Client::handleValue (std::string objRef, MmsValue* mmsValue,
      * unconditionally would collapse every DA under a shared DO onto
      * whichever one happened to register the alias first. */
     std::string fullObjRef = objRef.substr (0, bracketPos);
+
+    /* A DO-level dataset member (e.g. "LD/phsPTOC1.Str[ST]") carries the
+     * whole data object - general, dirGeneral, phsA, phsB, phsC, ... - in
+     * one struct. When several configured points sit under that DO, the
+     * DO-level alias below resolves to only ONE of them (whichever
+     * registered first), so every other point was dropped from every
+     * report and only refreshed when polled (dockerfactory R112: 18 of 41
+     * PROT points frozen once polling_interval went to 0). Decode each
+     * configured point from the same struct instead. */
+    if (secondDotPos == std::string::npos)
+    {
+        auto underDo = m_config->getExchangeDefinitionsUnder (fullObjRef);
+        if (underDo.size () > 1)
+        {
+            for (const auto& d : underDo)
+            {
+                std::vector<Datapoint*> dps;
+                std::vector<std::string> lbls{ d->label };
+                std::string attr = d->objRef.substr (fullObjRef.size () + 1);
+                m_handleMonitoringData (fullObjRef, dps, d->label, d->cdcType,
+                                        mmsValue, attr, fcValue, timestamp);
+                if (!dps.empty ())
+                    sendData (dps, lbls);
+            }
+            return;
+        }
+    }
+
     std::shared_ptr<DataExchangeDefinition> def
         = m_config->getExchangeDefinitionByObjRef (fullObjRef);
 

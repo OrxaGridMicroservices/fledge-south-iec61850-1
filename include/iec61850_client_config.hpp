@@ -219,6 +219,12 @@ class IEC61850ClientConfig
     std::shared_ptr<DataExchangeDefinition>
     getExchangeDefinitionByObjRef (const std::string& objRef);
 
+    /* Every configured point below a data object, e.g. for "LD/LN.Str":
+     * "LD/LN.Str.general", "LD/LN.Str.phsA", ... (objRef starts with
+     * doRef + "."). */
+    std::vector<std::shared_ptr<DataExchangeDefinition> >
+    getExchangeDefinitionsUnder (const std::string& doRef);
+
     const std::unordered_map<std::string,
                              std::shared_ptr<ReportSubscription> >&
     getReportSubscriptions () const

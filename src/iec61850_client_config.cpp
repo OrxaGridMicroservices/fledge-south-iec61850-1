@@ -854,6 +854,20 @@ IEC61850ClientConfig::getExchangeDefinitionByObjRef (const std::string& objRef)
     return nullptr;
 }
 
+std::vector<std::shared_ptr<DataExchangeDefinition> >
+IEC61850ClientConfig::getExchangeDefinitionsUnder (const std::string& doRef)
+{
+    std::vector<std::shared_ptr<DataExchangeDefinition> > defs;
+    const std::string prefix = doRef + ".";
+    for (const auto& entry : m_exchangeDefinitions)
+    {
+        const auto& def = entry.second;
+        if (def->objRef.compare (0, prefix.size (), prefix) == 0)
+            defs.push_back (def);
+    }
+    return defs;
+}
+
 void
 IEC61850ClientConfig::importTlsConfig (const std::string& tlsConfig)
 {
