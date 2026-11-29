@@ -143,7 +143,8 @@ class IEC61850Client
     void logIedClientError (IedClientError err, const std::string& info) const;
 
     void sendCommandAck (const std::string& label, ControlModel mode,
-                         bool terminated);
+                         bool terminated, bool ok = true,
+                         const std::string& result = "OK", int addCause = 0);
 
     bool firstTimeConnect = true;                     
     MmsValue* lastEntryId = nullptr;

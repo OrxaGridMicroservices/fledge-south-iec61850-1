@@ -1351,6 +1351,40 @@ IEC61850ClientConnection::sendActTerm (
     m_client->sendCommandAck (cos->label, cos->mode, true);
 }
 
+/* Short, stable name for an IedClientError, sent upstream with the
+ * control acknowledgement so the operator sees why the IED refused. */
+static std::string
+iedClientErrorName (IedClientError err)
+{
+    switch (err)
+    {
+    case IED_ERROR_OK: return "OK";
+    case IED_ERROR_NOT_CONNECTED: return "NOT_CONNECTED";
+    case IED_ERROR_CONNECTION_LOST: return "CONNECTION_LOST";
+    case IED_ERROR_SERVICE_NOT_SUPPORTED: return "SERVICE_NOT_SUPPORTED";
+    case IED_ERROR_CONNECTION_REJECTED: return "CONNECTION_REJECTED";
+    case IED_ERROR_OUTSTANDING_CALL_LIMIT_REACHED: return "OUTSTANDING_CALL_LIMIT_REACHED";
+    case IED_ERROR_USER_PROVIDED_INVALID_ARGUMENT: return "INVALID_ARGUMENT";
+    case IED_ERROR_OBJECT_REFERENCE_INVALID: return "OBJECT_REFERENCE_INVALID";
+    case IED_ERROR_UNEXPECTED_VALUE_RECEIVED: return "UNEXPECTED_VALUE_RECEIVED";
+    case IED_ERROR_TIMEOUT: return "TIMEOUT";
+    case IED_ERROR_ACCESS_DENIED: return "ACCESS_DENIED";
+    case IED_ERROR_OBJECT_DOES_NOT_EXIST: return "OBJECT_DOES_NOT_EXIST";
+    case IED_ERROR_OBJECT_EXISTS: return "OBJECT_EXISTS";
+    case IED_ERROR_OBJECT_ACCESS_UNSUPPORTED: return "OBJECT_ACCESS_UNSUPPORTED";
+    case IED_ERROR_TYPE_INCONSISTENT: return "TYPE_INCONSISTENT";
+    case IED_ERROR_TEMPORARILY_UNAVAILABLE: return "TEMPORARILY_UNAVAILABLE";
+    case IED_ERROR_OBJECT_UNDEFINED: return "OBJECT_UNDEFINED";
+    case IED_ERROR_INVALID_ADDRESS: return "INVALID_ADDRESS";
+    case IED_ERROR_HARDWARE_FAULT: return "HARDWARE_FAULT";
+    case IED_ERROR_TYPE_UNSUPPORTED: return "TYPE_UNSUPPORTED";
+    case IED_ERROR_OBJECT_ATTRIBUTE_INCONSISTENT: return "OBJECT_ATTRIBUTE_INCONSISTENT";
+    case IED_ERROR_OBJECT_VALUE_INVALID: return "OBJECT_VALUE_INVALID";
+    case IED_ERROR_OBJECT_INVALIDATED: return "OBJECT_INVALIDATED";
+    default: return "IED_ERROR_" + std::to_string ((int)err);
+    }
+}
+
 bool
 IEC61850ClientConnection::operate (const std::string& objRef,
                                    DatapointValue value)
@@ -1413,29 +1447,79 @@ IEC61850ClientConnection::operate (const std::string& objRef,
             co->client, commandTerminationHandler, connectionControlPair);
     }
 
+    /* Run the control synchronously so the IED's real answer decides the
+     * result. The old async calls returned true as soon as the request was
+     * queued and controlActionHandler ignored success == false, so a
+     * control the IED refused (ACCESS_DENIED, TYPE_INCONSISTENT, blocked...)
+     * was reported upstream as "operated" and nothing was logged. */
+    const char* step = "Operate";
+    bool ok = false;
+
     switch (co->mode)
     {
     case CONTROL_MODEL_DIRECT_ENHANCED:
     case CONTROL_MODEL_DIRECT_NORMAL:
         co->state = CONTROL_WAIT_FOR_ACT_CON;
-        ControlObjectClient_operateAsync (co->client, &error, mmsValue, 0,
-                                          controlActionHandler,
-                                          connectionControlPair);
+        ok = ControlObjectClient_operate (co->client, mmsValue, 0);
         break;
     case CONTROL_MODEL_SBO_NORMAL:
         co->state = CONTROL_WAIT_FOR_SELECT;
-        ControlObjectClient_selectAsync (
-            co->client, &error, controlActionHandler, connectionControlPair);
+        step = "Select";
+        ok = ControlObjectClient_select (co->client);
+        if (ok)
+        {
+            step = "Operate";
+            ok = ControlObjectClient_operate (co->client, mmsValue, 0);
+        }
         break;
     case CONTROL_MODEL_SBO_ENHANCED:
         co->state = CONTROL_WAIT_FOR_SELECT_WITH_VALUE;
-        ControlObjectClient_selectWithValueAsync (co->client, &error, mmsValue,
-                                                  controlActionHandler,
-                                                  connectionControlPair);
+        step = "SelectWithValue";
+        ok = ControlObjectClient_selectWithValue (co->client, mmsValue);
+        if (ok)
+        {
+            step = "Operate";
+            ok = ControlObjectClient_operate (co->client, mmsValue, 0);
+        }
         break;
     case CONTROL_MODEL_STATUS_ONLY:
-        break;
+        Iec61850Utility::log_error ("Control %s rejected: %s is status-only",
+                                    co->label.c_str (), objRef.c_str ());
+        return false;
     }
+
+    if (!ok)
+    {
+        co->state = CONTROL_IDLE;
+        error = ControlObjectClient_getLastError (co->client);
+        LastApplError lastApplError
+            = ControlObjectClient_getLastApplError (co->client);
+        m_client->logIedClientError (
+            error, std::string ("Control ") + co->label + " (" + objRef
+                       + ") " + step + " rejected by IED");
+        if (lastApplError.addCause != ADD_CAUSE_UNKNOWN)
+            logControlErrors (lastApplError.addCause, lastApplError.error,
+                              objRef);
+        m_client->sendCommandAck (co->label, co->mode, false, false,
+                                  std::string (step) + ": "
+                                      + iedClientErrorName (error),
+                                  (int)lastApplError.addCause);
+        return false;
+    }
+
+    Iec61850Utility::log_info ("Control %s (%s) operated by IED",
+                               co->label.c_str (), objRef.c_str ());
+
+    if (co->mode == CONTROL_MODEL_SBO_ENHANCED
+        || co->mode == CONTROL_MODEL_DIRECT_ENHANCED)
+    {
+        co->state = CONTROL_WAIT_FOR_ACT_TERM;
+    }
+    else
+    {
+        co->state = CONTROL_IDLE;
+    }
+    sendActCon (co);
 
     return true;
 }

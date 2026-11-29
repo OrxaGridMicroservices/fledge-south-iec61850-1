@@ -1539,8 +1539,26 @@ IEC61850Client::handleOperation (Datapoint* operation)
     }
     else
     {
-        res = m_active_connection->operate (objRef, value);
+        /* Register before operating: operate() now waits for the IED and
+         * sends the acknowledgement (with the IED's result) itself. */
+        auto previous = m_outstandingCommands.find (label);
+        if (previous != m_outstandingCommands.end ())
+        {
+            delete previous->second;
+            m_outstandingCommands.erase (previous);
+        }
         m_outstandingCommands[label] = operation;
+        res = m_active_connection->operate (objRef, value);
+
+        /* Rejected before reaching the IED (no control object, bad value
+         * type): no acknowledgement was sent yet, so send a negative one. */
+        if (!res
+            && m_outstandingCommands.find (label)
+                   != m_outstandingCommands.end ())
+        {
+            sendCommandAck (label, CONTROL_MODEL_DIRECT_NORMAL, false, false,
+                            "NOT_SENT_TO_IED", 0);
+        }
     }
 
     return res;
@@ -1548,7 +1566,8 @@ IEC61850Client::handleOperation (Datapoint* operation)
 
 void
 IEC61850Client::sendCommandAck (const std::string& label, ControlModel mode,
-                                bool terminated)
+                                bool terminated, bool ok,
+                                const std::string& result, int addCause)
 {
     if (m_outstandingCommands.empty ())
     {
@@ -1587,13 +1606,20 @@ IEC61850Client::sendCommandAck (const std::string& label, ControlModel mode,
         addElementWithValue (causeDp, "stVal", (long)cot);
     }
 
+    /* The IED's real answer, so the caller (RDSS) can tell "operated by
+     * the relay" from "rejected by the relay" and show why. */
+    Datapoint* resultDp = addElement (command, "CtlResult");
+    addElementWithValue (resultDp, "ok", (long)(ok ? 1 : 0));
+    addElementWithValue (resultDp, "result", result);
+    addElementWithValue (resultDp, "addCause", (long)addCause);
+
     std::vector<Datapoint*> datapoints;
     std::vector<std::string> labels;
     labels.push_back (label);
     datapoints.push_back (pivotRoot);
     sendData (datapoints, labels);
 
-    if (terminated
+    if (!ok || terminated
         || (!terminated
             && (mode == CONTROL_MODEL_SBO_NORMAL
                 || mode == CONTROL_MODEL_DIRECT_NORMAL)))
