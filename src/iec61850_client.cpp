@@ -1202,10 +1202,28 @@ IEC61850Client::processAnalogType (
     MmsVariableSpecification* varSpec, Quality quality, uint64_t timestamp,
     const std::string& attribute, const char* elementName)
 {
-    MmsValue* element
-        = MmsValue_getSubElement (mmsvalue, varSpec, (char*)elementName);
-    bool elementIsLeafValue = false;
+    /* The configured attribute decides which element of the CDC struct is
+     * the value: MV "instMag.f" must read instMag, not the default "mag".
+     * A whole-DO dataset member (e.g. "MMXU1.TotPF[MX]") delivers both, and
+     * looking up the default first returned mag under the instMag point
+     * (SIT-LT-254 IEDScout R112: TotPF showed mag 0.9 while instMag was 0;
+     * changing instMag never moved the RDSS value). Prefer the attribute's
+     * own first component when the struct has it; else the default. */
+    MmsValue* element = nullptr;
     std::string elementNameUsed = elementName;
+    if (!attribute.empty () && MmsValue_getType (mmsvalue) == MMS_STRUCTURE)
+    {
+        std::string first = attribute.substr (0, attribute.find ('.'));
+        if (first != elementName)
+        {
+            element = MmsValue_getSubElement (mmsvalue, varSpec, (char*)first.c_str ());
+            if (element)
+                elementNameUsed = first;
+        }
+    }
+    if (!element)
+        element = MmsValue_getSubElement (mmsvalue, varSpec, (char*)elementName);
+    bool elementIsLeafValue = false;
     if (!element)
     {
         /* `attribute` can be a compound path like "mag.f" when the
