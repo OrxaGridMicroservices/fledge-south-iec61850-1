@@ -8,6 +8,7 @@
 #include <libiec61850/iec61850_client.h>
 #include <libiec61850/iec61850_common.h>
 #include <libiec61850/mms_type_spec.h>
+#include <algorithm>
 #include <utility>
 
 FunctionalConstraint
@@ -822,6 +823,72 @@ IEC61850Client::handleValue (std::string objRef, MmsValue* mmsValue,
         }
     }
 
+    /* A SUB-OBJECT dataset member (e.g. "LD/MMXU1.A.phsA[MX]", how the R112
+     * METER dataset lists its three-phase values) delivers only that CMV
+     * struct (cVal, q, t) - not the whole data object. The generic path
+     * below takes the attribute from the report's own reference ("phsA")
+     * and the type spec of the WHOLE object, so neither matches the value and
+     * every sample failed with "No mag found" (and two points under the same
+     * member collapsed onto one definition). For analog points configured
+     * deeper than the member (path below it of 3+ segments, "cVal.mag.f"),
+     * decode each from the member's own value and type spec. Anything this
+     * does not handle falls through to the generic path unchanged. */
+    if (secondDotPos != std::string::npos)
+    {
+        bool handledBelow = false;
+        for (const auto& d : m_config->getExchangeDefinitionsUnder (fullObjRef))
+        {
+            if (!d->spec || (d->cdcType != MV && d->cdcType != APC))
+                continue;
+            std::string attr = d->objRef.substr (fullObjRef.size () + 1);
+            size_t dots = std::count (attr.begin (), attr.end (), '.');
+            if (dots < 2)
+                continue;
+
+            /* The configured point's DO-level reference, and the member's
+             * path relative to it, locate the member's spec inside d->spec
+             * (which describes the whole data object). */
+            std::string cfgDo = d->objRef;
+            size_t cd1 = cfgDo.find ('.');
+            size_t cd2 = cd1 == std::string::npos ? cd1 : cfgDo.find ('.', cd1 + 1);
+            if (cd2 == std::string::npos)
+                continue;
+            cfgDo.erase (cd2);
+            if (fullObjRef.size () <= cfgDo.size ()
+                || fullObjRef.compare (0, cfgDo.size (), cfgDo) != 0)
+                continue;
+            std::string rel = fullObjRef.substr (cfgDo.size () + 1);
+
+            MmsVariableSpecification* memberSpec = d->spec;
+            for (size_t from = 0; memberSpec && from <= rel.size ();)
+            {
+                size_t dot = rel.find ('.', from);
+                std::string seg = rel.substr (
+                    from, dot == std::string::npos ? std::string::npos : dot - from);
+                memberSpec = MmsVariableSpecification_getChildSpecificationByName (
+                    memberSpec, seg.c_str (), nullptr);
+                if (dot == std::string::npos)
+                    break;
+                from = dot + 1;
+            }
+            if (!memberSpec)
+                continue;
+
+            std::vector<Datapoint*> dps;
+            std::vector<std::string> lbls{ d->label };
+            Quality q = extractQuality (mmsValue, memberSpec, attr);
+            if (processDatapoint (d->cdcType, dps, d->label, d->objRef,
+                                  mmsValue, memberSpec, q, timestamp, attr)
+                && !dps.empty ())
+            {
+                sendData (dps, lbls);
+                handledBelow = true;
+            }
+        }
+        if (handledBelow)
+            return;
+    }
+
     std::shared_ptr<DataExchangeDefinition> def
         = m_config->getExchangeDefinitionByObjRef (fullObjRef);
 
@@ -1202,6 +1269,85 @@ IEC61850Client::processAnalogType (
     MmsVariableSpecification* varSpec, Quality quality, uint64_t timestamp,
     const std::string& attribute, const char* elementName)
 {
+    /* Deep attribute path, e.g. a three-phase WYE/CMV point "phsA.cVal.mag.f"
+     * or "cVal.mag.f". The code below only looks one level into the struct
+     * (first path component, then "f"/"i" directly under it), so these points
+     * were dropped on every report/poll with "No analog value found" /
+     * "No mag found" (R112 MMXU1.A / MMXU1.PhV). Walk the full path through the
+     * value and its type spec together down to the numeric leaf. If the path
+     * cannot be resolved against what was received (e.g. the report delivered a
+     * sub-object that already starts below the first component) retry from each
+     * deeper component; if it still does not reach a leaf, fall through to the
+     * existing logic unchanged so every shape that worked before still does. */
+    if (!attribute.empty () && MmsValue_getType (mmsvalue) == MMS_STRUCTURE)
+    {
+        std::vector<std::string> segs;
+        size_t from = 0;
+        for (size_t dot; (dot = attribute.find ('.', from)) != std::string::npos;
+             from = dot + 1)
+            segs.push_back (attribute.substr (from, dot - from));
+        segs.push_back (attribute.substr (from));
+
+        if (segs.size () >= 3)
+        {
+            for (size_t start = 0; start + 1 < segs.size (); start++)
+            {
+                MmsValue* cur = mmsvalue;
+                MmsVariableSpecification* curSpec = varSpec;
+                for (size_t j = start; j < segs.size (); j++)
+                {
+                    if (!cur || !curSpec || MmsValue_getType (cur) != MMS_STRUCTURE)
+                    {
+                        cur = nullptr;
+                        break;
+                    }
+                    MmsValue* next = MmsValue_getSubElement (
+                        cur, curSpec, (char*)segs[j].c_str ());
+                    MmsVariableSpecification* nextSpec
+                        = MmsVariableSpecification_getChildSpecificationByName (
+                            curSpec, segs[j].c_str (), nullptr);
+                    if (!next || !nextSpec)
+                    {
+                        cur = nullptr;
+                        break;
+                    }
+                    cur = next;
+                    curSpec = nextSpec;
+                }
+                if (!cur)
+                    continue;
+
+                MmsType leafType = MmsValue_getType (cur);
+                auto leafDef = m_config->getExchangeDefinitionByObjRef (objRef);
+                if (leafType == MMS_FLOAT)
+                {
+                    double value = MmsValue_toFloat (cur);
+                    if (leafDef)
+                    {
+                        leafDef->lastValue.floatVal = value;
+                        leafDef->valueSet = true;
+                    }
+                    datapoints.push_back (m_createDatapoint (
+                        label, objRef, value, quality, timestamp, true));
+                    return true;
+                }
+                if (leafType == MMS_INTEGER || leafType == MMS_UNSIGNED)
+                {
+                    long value = MmsValue_toInt32 (cur);
+                    if (leafDef)
+                    {
+                        leafDef->hasIntValue = true;
+                        leafDef->lastValue.intVal = value;
+                        leafDef->valueSet = true;
+                    }
+                    datapoints.push_back (m_createDatapoint (
+                        label, objRef, value, quality, timestamp, true));
+                    return true;
+                }
+            }
+        }
+    }
+
     /* The configured attribute decides which element of the CDC struct is
      * the value: MV "instMag.f" must read instMag, not the default "mag".
      * A whole-DO dataset member (e.g. "MMXU1.TotPF[MX]") delivers both, and
