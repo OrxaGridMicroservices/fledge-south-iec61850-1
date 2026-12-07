@@ -63,6 +63,11 @@ class IEC61850ClientConnection
 
     bool operate (const std::string& objRef, DatapointValue value);
 
+    /* General interrogation: ask the IED to resend every value of each
+     * enabled report control block. Returns the number of RCBs that
+     * accepted the request. */
+    int triggerGI ();
+
     static void writeHandler (uint32_t invokeId, void* parameter,
                               IedClientError err);
 

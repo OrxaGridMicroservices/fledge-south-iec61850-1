@@ -114,6 +114,11 @@ IEC61850::operation (const std::string& operation, int count,
         return false;
     }
 
+    if (operation == "GI")
+    {
+        return m_client->triggerGI ();
+    }
+
     if (operation == "PivotCommand")
     {
         std::string commandContentJSON = params[0]->value;

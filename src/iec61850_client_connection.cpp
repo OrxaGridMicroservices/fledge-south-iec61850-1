@@ -1592,6 +1592,36 @@ IEC61850ClientConnection::writeHandler (uint32_t invokeId, void* parameter,
     delete pair;
 }
 
+int
+IEC61850ClientConnection::triggerGI ()
+{
+    if (!m_connected || m_connection == nullptr)
+    {
+        Iec61850Utility::log_warn ("GI requested but the IED is not connected");
+        return 0;
+    }
+
+    int accepted = 0;
+    for (const auto& pair : m_config->getReportSubscriptions ())
+    {
+        IedClientError error;
+        const std::string& rcbRef = pair.second->rcbRef;
+
+        IedConnection_triggerGIReport (m_connection, &error, rcbRef.c_str ());
+
+        if (error == IED_ERROR_OK)
+        {
+            accepted++;
+            Iec61850Utility::log_info ("GI triggered on %s", rcbRef.c_str ());
+        }
+        else
+        {
+            m_client->logIedClientError (error, "Trigger GI " + rcbRef);
+        }
+    }
+    return accepted;
+}
+
 bool
 IEC61850ClientConnection::writeValue (Datapoint* operation,
                                       const std::string& objRef,

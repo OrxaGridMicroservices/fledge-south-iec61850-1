@@ -604,7 +604,7 @@ IEC61850Client::_monitoringThread ()
 
     while (m_started)
     {
-        std::lock_guard<std::mutex> lock (m_activeConnectionMtx);
+        std::unique_lock<std::mutex> lock (m_activeConnectionMtx);
 
         if (m_active_connection == nullptr
             || m_active_connection->Disconnected ())
@@ -665,6 +665,10 @@ IEC61850Client::_monitoringThread ()
                 = Hal_getTimeInMs () + BACKUP_CONNECTION_TIMEOUT;
         }
 
+        /* Do not hold the lock across the idle sleep: std::mutex is not fair,
+         * so this loop re-took it at once and a GI request (triggerGI) waiting
+         * on the same lock could starve for tens of seconds. */
+        lock.unlock ();
         Thread_sleep (100);
     }
 
@@ -1654,6 +1658,22 @@ IEC61850Client::addValueDp (Datapoint* cdcDp, CDCTYPE type, T value) const
         break;
     }
     }
+}
+
+bool
+IEC61850Client::triggerGI ()
+{
+    std::lock_guard<std::mutex> lock (m_activeConnectionMtx);
+
+    if (m_active_connection == nullptr)
+    {
+        Iec61850Utility::log_warn ("GI requested but there is no active IED connection");
+        return false;
+    }
+
+    int accepted = m_active_connection->triggerGI ();
+    Iec61850Utility::log_info ("GI accepted by %d report control block(s)", accepted);
+    return accepted > 0;
 }
 
 bool

@@ -140,6 +140,9 @@ class IEC61850Client
 
     bool handleOperation (Datapoint* operation);
 
+    /* General interrogation on the active IED connection. */
+    bool triggerGI ();
+
     void logIedClientError (IedClientError err, const std::string& info) const;
 
     void sendCommandAck (const std::string& label, ControlModel mode,
