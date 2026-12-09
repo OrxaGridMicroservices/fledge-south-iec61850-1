@@ -1428,7 +1428,8 @@ iedClientErrorName (IedClientError err)
 
 bool
 IEC61850ClientConnection::operate (const std::string& objRef,
-                                   DatapointValue value)
+                                   DatapointValue value,
+                                   const ControlParams* params)
 {
     auto it = m_controlObjects.find (objRef);
 
@@ -1474,6 +1475,23 @@ IEC61850ClientConnection::operate (const std::string& objRef,
         Iec61850Utility::log_error ("Invalid mms value type");
         return false;
     }
+    /* Control parameters from the caller, applied before the operate. */
+    if (params)
+    {
+        if (params->hasOrigin)
+            ControlObjectClient_setOrigin (co->client,
+                                           params->orIdent.c_str (),
+                                           params->orCat);
+        if (params->hasInterlockCheck)
+            ControlObjectClient_setInterlockCheck (co->client,
+                                                   params->interlockCheck);
+        if (params->hasSynchroCheck)
+            ControlObjectClient_setSynchroCheck (co->client,
+                                                 params->synchroCheck);
+        if (params->hasTest)
+            ControlObjectClient_setTestMode (co->client, params->test);
+    }
+
     IedClientError error;
 
     auto connectionControlPair

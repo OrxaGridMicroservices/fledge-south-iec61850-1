@@ -127,6 +127,19 @@ getChild (Datapoint* dp, const std::string& name)
     return childDp;
 }
 
+/* Like getChild, but an absent child is normal (no warning). */
+static Datapoint*
+getOptionalChild (Datapoint* dp, const std::string& name)
+{
+    DatapointValue& dpv = dp->getData ();
+    if (dpv.getType () != DatapointValue::T_DP_DICT || !dpv.getDpVec ())
+        return nullptr;
+    for (auto child : *dpv.getDpVec ())
+        if (child->getName () == name)
+            return child;
+    return nullptr;
+}
+
 static std::string
 getValueStr (Datapoint* dp)
 {
@@ -1761,7 +1774,33 @@ IEC61850Client::handleOperation (Datapoint* operation)
             m_outstandingCommands.erase (previous);
         }
         m_outstandingCommands[label] = operation;
-        res = m_active_connection->operate (objRef, value);
+
+        /* Optional control parameters in the command, next to ctlVal:
+         * orCat, orIdent, interlockCheck, synchroCheck, test. */
+        IEC61850ClientConnection::ControlParams cp;
+        if (Datapoint* d = getOptionalChild (cdcDp, "orCat"))
+        {
+            cp.hasOrigin = true;
+            cp.orCat = (int)getValueInt (d);
+            if (Datapoint* id = getOptionalChild (cdcDp, "orIdent"))
+                cp.orIdent = getValueStr (id);
+        }
+        if (Datapoint* d = getOptionalChild (cdcDp, "interlockCheck"))
+        {
+            cp.hasInterlockCheck = true;
+            cp.interlockCheck = getValueInt (d) > 0;
+        }
+        if (Datapoint* d = getOptionalChild (cdcDp, "synchroCheck"))
+        {
+            cp.hasSynchroCheck = true;
+            cp.synchroCheck = getValueInt (d) > 0;
+        }
+        if (Datapoint* d = getOptionalChild (cdcDp, "test"))
+        {
+            cp.hasTest = true;
+            cp.test = getValueInt (d) > 0;
+        }
+        res = m_active_connection->operate (objRef, value, &cp);
 
         /* Rejected before reaching the IED (no control object, bad value
          * type): no acknowledgement was sent yet, so send a negative one. */

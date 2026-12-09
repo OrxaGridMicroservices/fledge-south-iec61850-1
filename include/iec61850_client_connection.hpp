@@ -61,7 +61,25 @@ class IEC61850ClientConnection
                                                const char* objRef,
                                                FunctionalConstraint fc);
 
-    bool operate (const std::string& objRef, DatapointValue value);
+    /* Optional control parameters sent by the caller in the PivotCommand
+     * (originator category/identification, interlock/synchro check, test).
+     * A field that is not present is left unset, so libiec61850's own
+     * default applies. */
+    struct ControlParams
+    {
+        bool hasOrigin = false;
+        int orCat = 0;
+        std::string orIdent;
+        bool hasInterlockCheck = false;
+        bool interlockCheck = false;
+        bool hasSynchroCheck = false;
+        bool synchroCheck = false;
+        bool hasTest = false;
+        bool test = false;
+    };
+
+    bool operate (const std::string& objRef, DatapointValue value,
+                  const ControlParams* params = nullptr);
 
     /* General interrogation: ask the IED to resend every value of each
      * enabled report control block. Returns the number of RCBs that
