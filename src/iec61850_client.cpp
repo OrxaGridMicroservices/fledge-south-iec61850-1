@@ -1481,6 +1481,28 @@ IEC61850Client::processAnalogType (
         return true;
     }
 
+    /* The configured attribute can name an enumerated/integer leaf of the CDC
+     * directly - e.g. MSQI "SeqV.seqT" / "SeqA.seqT" (enum: pos-neg-zero /
+     * dir-quad-zero) - so `element` is already the scalar and has no "f" or
+     * "i" child to find. These points were logged on every report as "No
+     * analog value found" (tens of thousands of lines per half hour on a BCU
+     * relay) and never stored. Reached only where this function used to give
+     * up, so every shape that decoded before is untouched. */
+    {
+        MmsType leafType = MmsValue_getType (element);
+        if (leafType == MMS_INTEGER || leafType == MMS_UNSIGNED)
+        {
+            long value = MmsValue_toInt32 (element);
+            def->hasIntValue = true;
+            def->lastValue.intVal = value;
+            def->valueSet = true;
+
+            datapoints.push_back (
+                m_createDatapoint (label, objRef, value, quality, timestamp, true));
+            return true;
+        }
+    }
+
     Iec61850Utility::log_error ("No analog value found %s", objRef.c_str ());
     return false;
 }
