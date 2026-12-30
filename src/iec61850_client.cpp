@@ -820,11 +820,25 @@ IEC61850Client::handleValue (std::string objRef, MmsValue* mmsValue,
      * registered first), so every other point was dropped from every
      * report and only refreshed when polled (dockerfactory R112: 18 of 41
      * PROT points frozen once polling_interval went to 0). Decode each
-     * configured point from the same struct instead. */
+     * configured point from the same struct instead.
+     *
+     * The same applies with a SINGLE point under the DO when another
+     * configured point is registered on the DO itself - a control point
+     * whose objref is the bare DO ("LD/XCBR1.Pos") next to the status point
+     * "LD/XCBR1.Pos.stVal". The exact-match lookup further down resolves the
+     * DO-level member to that control definition, so the status point never
+     * produced a reading (dockerfactory FDR1BCU bay 205, 2026-12-30: the
+     * whole status object was published as "..._Pos_Oper" and "..._Pos_stVal"
+     * did not exist). Decode the points under the DO here, then fall through
+     * so the DO-level definition keeps publishing as before. */
     if (secondDotPos == std::string::npos)
     {
         auto underDo = m_config->getExchangeDefinitionsUnder (fullObjRef);
-        if (underDo.size () > 1)
+        auto doDef = m_config->getExchangeDefinitionByObjRef (fullObjRef);
+        /* the by-objref map also holds DO-level ALIASES of DA-suffixed
+         * points, so only a definition whose own objref IS the DO counts */
+        const bool doLevelDef = doDef && doDef->objRef == fullObjRef;
+        if (underDo.size () > 1 || (!underDo.empty () && doLevelDef))
         {
             for (const auto& d : underDo)
             {
@@ -836,7 +850,8 @@ IEC61850Client::handleValue (std::string objRef, MmsValue* mmsValue,
                 if (!dps.empty ())
                     sendData (dps, lbls);
             }
-            return;
+            if (!doLevelDef)
+                return;
         }
     }
 

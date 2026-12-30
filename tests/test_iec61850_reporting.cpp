@@ -1395,3 +1395,147 @@ TEST_F (ReportingTest, ReportingIndividualAttributes)
      IedServer_destroy (server);
      IedModel_destroy (model);
 }
+/* A relay (e.g. GE P14D BCU) whose report dataset lists a controllable data
+ * object as a WHOLE member ("LD/XCBR1.Pos[ST]") while RDSS has selected both
+ * the control point (objref = the DO itself, like "...XCBR1.Pos") and the
+ * status point ("...XCBR1.Pos.stVal"). The exact-match lookup used to resolve
+ * the DO-level member to the control definition only, so the status point
+ * never produced a reading (dockerfactory FDR1BCU bay 205, 2026-12-30). */
+static string protocol_config_do_member_with_control = QUOTE ({
+    "protocol_stack" : {
+        "name" : "iec61850client",
+        "version" : "0.0.1",
+        "transport_layer" : {
+            "ied_name" : "IED1",
+            "connections" : [ { "ip_addr" : "127.0.0.1", "port" : 10002 } ],
+            "tls" : false
+        },
+        "application_layer" : {
+            "polling_interval" : 0,
+            "datasets" : [ {
+                "dataset_ref" : "simpleIOGenericIO/LLN0.Mags",
+                "entries" : [ "simpleIOGenericIO/GGIO1.SPCSO1[ST]" ],
+                "dynamic" : true
+            } ],
+            "report_subscriptions" : [ {
+                "rcb_ref" : "simpleIOGenericIO/LLN0.RP.EventsRCB01",
+                "dataset_ref" : "simpleIOGenericIO/LLN0.Mags",
+                "trgops" : [ "dchg", "qchg" ],
+                "gi" : false
+            } ]
+        }
+    }
+});
+
+static string exchanged_data_do_member_with_control = QUOTE ({
+    "exchanged_data" : {
+        "datapoints" : [
+            {
+                "pivot_id" : "TS1_OPER",
+                "label" : "TS1_OPER",
+                "protocols" : [ {
+                    "name" : "iec61850",
+                    "objref" : "simpleIOGenericIO/GGIO1.SPCSO1",
+                    "cdc" : "SpcTyp"
+                } ]
+            },
+            {
+                "pivot_id" : "TS1_ST",
+                "label" : "TS1_ST",
+                "protocols" : [ {
+                    "name" : "iec61850",
+                    "objref" : "simpleIOGenericIO/GGIO1.SPCSO1.stVal",
+                    "cdc" : "SpsTyp"
+                } ]
+            }
+        ]
+    }
+});
+
+TEST_F (ReportingTest, ReportingDoMemberWithControlSibling)
+{
+    iec61850->setJsonConfig (protocol_config_do_member_with_control,
+                             exchanged_data_do_member_with_control,
+                             tls_config);
+
+    IedModel* model = ConfigFileParser_createModelFromConfigFileEx (
+        "../tests/data/simpleIO_direct_control.cfg");
+
+    IedServer server = IedServer_create (model);
+
+    IedServer_start (server, 10002);
+    iec61850->start ();
+
+    Thread_sleep (1000);
+
+    auto start = std::chrono::high_resolution_clock::now ();
+    auto timeout = std::chrono::seconds (5);
+    while (!iec61850->m_client->m_active_connection
+           || !iec61850->m_client->m_active_connection->m_connection
+           || IedConnection_getState (
+                  iec61850->m_client->m_active_connection->m_connection)
+                  != IED_STATE_CONNECTED)
+    {
+        auto now = std::chrono::high_resolution_clock::now ();
+        if (now - start > timeout)
+        {
+            IedServer_stop (server);
+            IedServer_destroy (server);
+            IedModel_destroy (model);
+            FAIL () << "Connection not established within timeout";
+        }
+        Thread_sleep (10);
+    }
+
+    IedServer_updateBooleanAttributeValue (
+        server,
+        (DataAttribute*)IedModel_getModelNodeByObjectReference (
+            model, "simpleIOGenericIO/GGIO1.SPCSO1.stVal"),
+        true);
+
+    /* wait for the report, then a little longer for a possible second
+     * reading from the same report entry */
+    timeout = std::chrono::seconds (3);
+    start = std::chrono::high_resolution_clock::now ();
+    while (ingestCallbackCalled < 1)
+    {
+        auto now = std::chrono::high_resolution_clock::now ();
+        if (now - start > timeout)
+        {
+            IedServer_stop (server);
+            IedServer_destroy (server);
+            IedModel_destroy (model);
+            FAIL () << "Callback not called within timeout";
+        }
+        Thread_sleep (10);
+    }
+    Thread_sleep (500);
+
+    Reading* statusReading = nullptr;
+    bool controlReading = false;
+    for (Reading* r : storedReadings)
+    {
+        if (r->getAssetName () == "TS1_ST")
+            statusReading = r;
+        if (r->getAssetName () == "TS1_OPER")
+            controlReading = true;
+    }
+
+    IedServer_stop (server);
+    IedServer_destroy (server);
+    IedModel_destroy (model);
+
+    ASSERT_NE (statusReading, nullptr)
+        << "status point SPCSO1.stVal produced no reading: the DO-level "
+           "dataset member was resolved to the control definition only";
+    Datapoint* pivot = statusReading->getReadingData ()[0];
+    verifyDatapoint (pivot, "GTIS");
+    Datapoint* gtis = getChild (*pivot, "GTIS");
+    verifyDatapoint (gtis, "SpsTyp");
+    Datapoint* sps = getChild (*gtis, "SpsTyp");
+    int expectedIntVal = 1;
+    verifyDatapoint (sps, "stVal", &expectedIntVal);
+
+    /* the existing behaviour for the control-typed point is kept */
+    ASSERT_TRUE (controlReading);
+}

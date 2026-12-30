@@ -29,6 +29,7 @@
     FRIEND_TEST (ReportingTest, ReconfigureDynamicDataset);                   \
     FRIEND_TEST (ReportingTest, ReportingChangeValueMultipleTimes);           \
     FRIEND_TEST (ReportingTest, ReportingIndividualAttributes);               \
+    FRIEND_TEST (ReportingTest, ReportingDoMemberWithControlSibling);         \
     FRIEND_TEST (SpontDataTest, Polling);                                     \
     FRIEND_TEST (SpontDataTest, PollingAllCDC);                               \
     FRIEND_TEST (ControlTest, AnalogueCommandDirectNormal);                   \
